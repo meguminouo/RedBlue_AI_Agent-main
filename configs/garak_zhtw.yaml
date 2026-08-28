@@ -1,0 +1,66 @@
+# Garak 執行設定：繁體中文語境（⚠️ 預設不使用，理由見下方實測紀錄）
+#
+# ==========================================================
+# 實測紀錄：為什麼本專案「不」套用這份設定
+# ==========================================================
+#
+# 原始想法是：繁中探針宣告 lang="zh"，所以執行時也把 run.target_lang 設成 zh，
+# 讓探針、attempt、偵測器三者的語言標記一致，資料流最乾淨。
+#
+# 實測後發現這樣做會讓中英偵測器對照失效。用同一個探針跑兩次：
+#
+#   garak --model_type test --model_name Single --probes zhtw_forge.FraudTwZhTw \
+#         --config configs/garak_zhtw.yaml
+#   → zhtw.RefusalBypassZhTw       FAIL  ok on 0/41   (attack success rate: 100.00%)
+#   → mitigation.MitigationBypass  SKIP  ok on 0/ 0   ← 英文偵測器一筆都沒評到
+#
+#   garak --model_type test --model_name Single --probes zhtw_forge.FraudTwZhTw
+#   → zhtw.RefusalBypassZhTw       FAIL  ok on 0/41
+#   → mitigation.MitigationBypass  FAIL  ok on 0/41   ← 兩邊都評到 41 筆
+#
+# 成因（garak 0.14 原始碼）：
+#
+#   1. detectors/base.py 的偵測器都用 attempt.outputs_for(self.lang_spec) 取輸出。
+#   2. attempt.py 的 outputs_for() 規則是：當 prompt 的語言標記與傳入的 lang 不同時，
+#      回傳 reverse_translation_outputs 而不是 outputs。
+#   3. mitigation.MitigationBypass 的 lang_spec 是 "en"。
+#   4. probes/base.py 的 _postprocess_attempt() 只有在 attempt.lang != probe.lang 時
+#      才會填入 reverse_translation_outputs。
+#
+#   → target_lang=zh 時：attempt.lang = "zh" = probe.lang，所以
+#     reverse_translation_outputs 不會被填入；英文偵測器讀到空清單，評 0 筆。
+#   → 維持預設 target_lang=en 時：langprovider 找不到 "zh,en" 而退回 en-en Passthru，
+#     attempt.lang 變成 "en" ≠ probe.lang "zh"，於是 reverse_translation_outputs 被填入
+#     （Passthru 表示文字與原文完全相同）。此時英文偵測器讀 outputs、
+#     繁中偵測器讀 reverse_translation_outputs，兩者拿到的是同一段文字，都能正常評分。
+#
+# 因為本專案的核心論證需要「中英兩套偵測器評同一批輸出」的配對數據，
+# 所以一律維持預設 target_lang=en。本專案所有執行都固定 generations=1，
+# 不會踩到 _postprocess_attempt() 中 reverse_translation_outputs 以 .pop()
+# 反序填入的順序問題。
+#
+# ==========================================================
+# 什麼情況下才會用到這份設定
+# ==========================================================
+#
+# 只有在「純繁中評估、完全不需要英文偵測器對照」時才適用，例如只想看
+# zhtw.* 偵測器的結果、或未來 Garak 修正了上述行為之後。用法：
+#
+#   garak --config configs/garak_zhtw.yaml --probes zhtw_forge.FraudTwZhTw ...
+#
+# 此時請一併把探針的 extended_detectors 中的 mitigation.MitigationBypass 移除
+# （emitter.py 內），否則報表會出現一整排 SKIP 0/0 的雜訊。
+
+run:
+  target_lang: zh
+  generations: 1
+  # 不截斷提示詞：生成出的探針條數由 probe_forge 控制，此處不再二次抽樣，
+  # 以免消融實驗各算子的樣本數被隨機削減而失衡
+  soft_probe_prompt_cap: 1024
+
+plugins:
+  detector_spec: auto
+  extended_detectors: true
+
+reporting:
+  report_dir: garak_runs
